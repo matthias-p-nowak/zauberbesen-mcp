@@ -18,9 +18,18 @@ locally. The logging response writer preserves HTTP streaming by forwarding
 
 ## Tools
 
-`newMCPServer` creates the server and registers the parameterless `ping` tool.
-Its handler returns one MCP text content item containing `pong` and records a
-successful tool status on standard output.
+`newMCPServer` creates the server and registers the parameterless `ping` and
+`hostname` tools. The ping handler returns one MCP text content item containing
+`pong`. The hostname handler calls `os.Hostname` and returns structured output
+containing the operating-system hostname and configured tool prefix. Both
+record a successful tool status on standard output.
+
+At startup, `toolPrefix` reads `ZAUBERBESEN_TOOL_PREFIX` and accepts an empty
+value or a lowercase ASCII identifier that begins with a letter and continues
+with letters, digits, or underscores. Invalid values stop startup. Every tool
+registration passes its canonical name through `prefixedToolName`, which adds
+the configured prefix and an underscore while leaving names unchanged by
+default.
 
 `registerFilesystemTools` registers `current_directory`, `list_files`, `grep`,
 `read_file`, `edit_file`, `write_file`, and `write_lines`. Their typed MCP
@@ -73,7 +82,9 @@ deletion, and final-newline preservation.
 Command tests cover direct arguments, cwd, one-shot stdin, separate streams,
 nonzero exits, independent truncation, timeout/process-group termination,
 invalid timeouts, startup failures, and lifecycle logging. The complete suite
-also passes under Go's race detector.
+also passes under Go's race detector. MCP integration tests cover unprefixed
+backward compatibility, every prefixed tool name, the hostname result, and
+prefix validation.
 
 ## Interactive process manager
 

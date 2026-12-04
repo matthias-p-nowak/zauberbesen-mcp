@@ -20,3 +20,10 @@
 - Bound tool output and clean up abandoned interactive sessions as specified in
   `docs/design.md`.
 
+## Remote machine identity
+
+- Provide a parameterless tool that reports the server machine's hostname.
+- Support an optional, stable operator-configured prefix for every exposed tool
+  name so clients connected to multiple machines can identify each target.
+- Preserve the existing unprefixed tool names when no prefix is configured.
+

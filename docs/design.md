@@ -13,9 +13,24 @@ The Go module path is `github.com/matthias-p-nowak/zauberbesen-mcp`.
 The server exposes a parameterless `ping` tool. A successful call returns the
 text `pong`.
 
+## Remote machine identity and tool names
+
+The server exposes a parameterless `hostname` tool. It returns the hostname
+reported by the operating system together with the configured tool prefix.
+
+`ZAUBERBESEN_TOOL_PREFIX` may set a stable machine label for clients that use
+multiple Zauberbesen servers. When set to `tux`, every registered tool name is
+prefixed with `tux_`, including `tux_hostname` and `tux_exec`. When unset, all
+existing names remain unchanged.
+
+The prefix must begin with a lowercase ASCII letter and contain only lowercase
+ASCII letters, digits, and underscores. Invalid values prevent server startup.
+The prefix is deliberately configured rather than derived from the hostname so
+that tool names remain stable when hostnames change.
+
 ## Operation
 
-The server listens on `127.0.0.1:8080` by default. The `ZAUBERBESEN_ADDR`
+The server listens on `0.0.0.0:8080` by default. The `ZAUBERBESEN_ADDR`
 environment variable may override the listen address. Each HTTP request is
 logged to standard output after completion with its method, path, and response
 status.

@@ -120,8 +120,8 @@ func (r *progressReporter) notify(ctx context.Context, message string) {
 }
 
 // registerCommandTools adds synchronous direct and Bash command tools.
-func registerCommandTools(server *mcp.Server, logger *log.Logger) {
-	mcp.AddTool(server, &mcp.Tool{Name: "exec", Description: "Execute a program directly without shell parsing."},
+func registerCommandTools(server *mcp.Server, logger *log.Logger, prefix string) {
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "exec"), Description: "Execute a program directly without shell parsing."},
 		func(ctx context.Context, request *mcp.CallToolRequest, input execInput) (*mcp.CallToolResult, commandOutput, error) {
 			if input.Executable == "" {
 				return nil, commandOutput{}, errors.New("executable is required")
@@ -132,7 +132,7 @@ func registerCommandTools(server *mcp.Server, logger *log.Logger) {
 			})
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "shell", Description: "Execute a command string through bash -lc."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "shell"), Description: "Execute a command string through bash -lc."},
 		func(ctx context.Context, request *mcp.CallToolRequest, input shellInput) (*mcp.CallToolResult, commandOutput, error) {
 			if input.Command == "" {
 				return nil, commandOutput{}, errors.New("command is required")

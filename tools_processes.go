@@ -148,23 +148,23 @@ func newProcessManager(logger *log.Logger, idleTimeout time.Duration) *processMa
 }
 
 // registerProcessTools adds non-PTY interactive process tools.
-func registerProcessTools(server *mcp.Server, manager *processManager) {
-	mcp.AddTool(server, &mcp.Tool{Name: "start_process", Description: "Start a non-PTY direct or Bash-backed interactive process."},
+func registerProcessTools(server *mcp.Server, manager *processManager, prefix string) {
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "start_process"), Description: "Start a non-PTY direct or Bash-backed interactive process."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input startProcessInput) (*mcp.CallToolResult, startProcessOutput, error) {
 			output, err := manager.Start(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "write_stdin", Description: "Write to an interactive process and optionally close stdin."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "write_stdin"), Description: "Write to an interactive process and optionally close stdin."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input writeStdinInput) (*mcp.CallToolResult, writeStdinOutput, error) {
 			output, err := manager.WriteStdin(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "poll_process", Description: "Drain unread output and report interactive process status."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "poll_process"), Description: "Drain unread output and report interactive process status."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input processSessionInput) (*mcp.CallToolResult, processPollOutput, error) {
 			output, err := manager.Poll(input.SessionID)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "terminate_process", Description: "Terminate an interactive process and close its session."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "terminate_process"), Description: "Terminate an interactive process and close its session."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input processSessionInput) (*mcp.CallToolResult, processPollOutput, error) {
 			output, err := manager.Terminate(input.SessionID)
 			return nil, output, err

@@ -95,38 +95,38 @@ func (b *boundedText) output() textOutput {
 }
 
 // registerFilesystemTools adds all accepted filesystem tools to server.
-func registerFilesystemTools(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{Name: "current_directory", Description: "Return the server process working directory used for relative paths."},
+func registerFilesystemTools(server *mcp.Server, prefix string) {
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "current_directory"), Description: "Return the server process working directory used for relative paths."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, textOutput, error) {
 			output, err := currentDirectory()
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "list_files", Description: "List files without applying an application-level path restriction."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "list_files"), Description: "List files without applying an application-level path restriction."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input listFilesInput) (*mcp.CallToolResult, textOutput, error) {
 			output, err := listFiles(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "grep", Description: "Search file contents using a regular expression or literal text."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "grep"), Description: "Search file contents using a regular expression or literal text."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input grepInput) (*mcp.CallToolResult, textOutput, error) {
 			output, err := grepFiles(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "read_file", Description: "Read a file or a 1-based inclusive line range."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "read_file"), Description: "Read a file or a 1-based inclusive line range."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input readFileInput) (*mcp.CallToolResult, textOutput, error) {
 			output, err := readFile(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "edit_file", Description: "Replace text that occurs exactly once in a file."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "edit_file"), Description: "Replace text that occurs exactly once in a file."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input editFileInput) (*mcp.CallToolResult, textOutput, error) {
 			output, err := editFile(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "write_file", Description: "Create or replace a complete file."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "write_file"), Description: "Create or replace a complete file."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input writeFileInput) (*mcp.CallToolResult, textOutput, error) {
 			output, err := writeFile(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "write_lines", Description: "Replace an existing 1-based inclusive line range."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "write_lines"), Description: "Replace an existing 1-based inclusive line range."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input writeLinesInput) (*mcp.CallToolResult, textOutput, error) {
 			output, err := writeLines(input)
 			return nil, output, err

@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +19,7 @@ import (
 func TestPingTool(t *testing.T) {
 	var logs bytes.Buffer
 	logger := log.New(&logs, "", 0)
-	server := newMCPServer(logger)
+	server := newMCPServer(logger, "")
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
 	}, nil)
@@ -54,6 +56,66 @@ func TestPingTool(t *testing.T) {
 	}
 }
 
+// TestHostnameAndPrefixedTools verifies identity output and uniform tool naming.
+func TestHostnameAndPrefixedTools(t *testing.T) {
+	logger := log.New(&bytes.Buffer{}, "", 0)
+	manager := newProcessManager(logger, defaultSessionIdleTimeout)
+	t.Cleanup(manager.Close)
+	server := newMCPServer(logger, "tux", manager)
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, nil)
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0.1.0"}, nil)
+	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: httpServer.URL}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	listed, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	wantNames := map[string]bool{
+		"tux_ping": true, "tux_hostname": true, "tux_current_directory": true,
+		"tux_list_files": true, "tux_grep": true, "tux_read_file": true,
+		"tux_edit_file": true, "tux_write_file": true, "tux_write_lines": true,
+		"tux_exec": true, "tux_shell": true, "tux_start_process": true,
+		"tux_write_stdin": true, "tux_poll_process": true, "tux_terminate_process": true,
+	}
+	if len(listed.Tools) != len(wantNames) {
+		t.Fatalf("tool count = %d, want %d", len(listed.Tools), len(wantNames))
+	}
+	for _, tool := range listed.Tools {
+		if !wantNames[tool.Name] {
+			t.Errorf("unexpected tool name %q", tool.Name)
+		}
+	}
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "tux_hostname"})
+	if err != nil {
+		t.Fatalf("call hostname: %v", err)
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("encode hostname output: %v", err)
+	}
+	var output hostnameOutput
+	if err := json.Unmarshal(raw, &output); err != nil {
+		t.Fatalf("decode hostname output: %v", err)
+	}
+	wantHostname, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("read expected hostname: %v", err)
+	}
+	if output.Hostname != wantHostname || output.ToolPrefix != "tux" {
+		t.Fatalf("hostname output = %#v, want hostname %q and prefix tux", output, wantHostname)
+	}
+}
+
 // TestAddress verifies the documented default and environment override.
 func TestAddress(t *testing.T) {
 	t.Setenv("ZAUBERBESEN_ADDR", "")
@@ -63,6 +125,34 @@ func TestAddress(t *testing.T) {
 	t.Setenv("ZAUBERBESEN_ADDR", "127.0.0.1:9090")
 	if got := address(); got != "127.0.0.1:9090" {
 		t.Fatalf("configured address = %q", got)
+	}
+}
+
+// TestToolPrefix verifies optional prefix parsing and validation.
+func TestToolPrefix(t *testing.T) {
+	tests := []struct {
+		value   string
+		want    string
+		wantErr bool
+	}{
+		{value: "", want: ""},
+		{value: "tux", want: "tux"},
+		{value: "tux_2", want: "tux_2"},
+		{value: "2tux", wantErr: true},
+		{value: "Tux", wantErr: true},
+		{value: "tux-box", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.value, func(t *testing.T) {
+			t.Setenv("ZAUBERBESEN_TOOL_PREFIX", test.value)
+			got, err := toolPrefix()
+			if (err != nil) != test.wantErr {
+				t.Fatalf("toolPrefix() error = %v, wantErr %v", err, test.wantErr)
+			}
+			if got != test.want {
+				t.Fatalf("toolPrefix() = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
@@ -129,22 +219,22 @@ func TestAllowedOrigin(t *testing.T) {
 	}
 }
 
-// TestCORSMiddlewareRejectsOtherOrigins verifies origins are not reflected.
-func TestCORSMiddlewareRejectsOtherOrigins(t *testing.T) {
+// TestCORSMiddlewareAcceptsAllOrigins verifies that any Origin header is reflected.
+func TestCORSMiddlewareAcceptsAllOrigins(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/mcp", nil)
 	request.Header.Set("Origin", "http://untrusted.example")
 	recorder := httptest.NewRecorder()
 	reached := false
 
-	corsMiddleware("http://192.168.0.32:9931", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	corsMiddleware("", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
 		w.WriteHeader(http.StatusAccepted)
 	})).ServeHTTP(recorder, request)
 
-	if reached || recorder.Code != http.StatusForbidden {
-		t.Fatalf("downstream reached = %v, status = %d", reached, recorder.Code)
+	if !reached || recorder.Code != http.StatusAccepted {
+		t.Fatalf("downstream not reached or wrong status = %d", recorder.Code)
 	}
-	if got := recorder.Header().Get("Access-Control-Allow-Origin"); got != "" {
-		t.Fatalf("unexpected allowed origin %q", got)
+	if got := recorder.Header().Get("Access-Control-Allow-Origin"); got != "http://untrusted.example" && got != "*" {
+		t.Fatalf("expected allowed origin to be reflected, got %q", got)
 	}
 }

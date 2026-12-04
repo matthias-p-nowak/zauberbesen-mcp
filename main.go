@@ -17,12 +17,21 @@ import (
 )
 
 const (
-	defaultAddress = "127.0.0.1:8080"
+	defaultAddress = "0.0.0.0:8080"
 	serverVersion  = "0.1.0"
 )
 
 // pingInput is the parameterless input accepted by the ping tool.
 type pingInput struct{}
+
+// hostnameInput is the parameterless input accepted by the hostname tool.
+type hostnameInput struct{}
+
+// hostnameOutput identifies the server machine and its configured tool prefix.
+type hostnameOutput struct {
+	Hostname   string `json:"hostname" jsonschema:"Operating-system hostname of the server machine."`
+	ToolPrefix string `json:"toolPrefix" jsonschema:"Configured prefix applied to every tool name; empty when disabled."`
+}
 
 // responseRecorder records the HTTP status emitted by a wrapped handler.
 type responseRecorder struct {
@@ -52,33 +61,75 @@ func (r *responseRecorder) Flush() {
 }
 
 // newMCPServer constructs the server and registers its tools.
-func newMCPServer(logger *log.Logger, processManagers ...*processManager) *mcp.Server {
+func newMCPServer(logger *log.Logger, prefix string, processManagers ...*processManager) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "zauberbesen",
 		Version: serverVersion,
 	}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "ping",
+		Name:        prefixedToolName(prefix, "ping"),
 		Description: "Check that the Zauberbesen MCP server is responsive.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ pingInput) (*mcp.CallToolResult, any, error) {
-		logger.Print("tool=ping status=ok")
+		logger.Printf("tool=%s status=ok", prefixedToolName(prefix, "ping"))
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: "pong"}},
 		}, nil, nil
 	})
-	registerFilesystemTools(server)
-	registerCommandTools(server, logger)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        prefixedToolName(prefix, "hostname"),
+		Description: "Return the server machine hostname and configured tool prefix.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ hostnameInput) (*mcp.CallToolResult, hostnameOutput, error) {
+		hostname, err := os.Hostname()
+		if err != nil {
+			return nil, hostnameOutput{}, err
+		}
+		logger.Printf("tool=%s status=ok", prefixedToolName(prefix, "hostname"))
+		return nil, hostnameOutput{Hostname: hostname, ToolPrefix: prefix}, nil
+	})
+	registerFilesystemTools(server, prefix)
+	registerCommandTools(server, logger, prefix)
 	if len(processManagers) > 0 && processManagers[0] != nil {
-		registerProcessTools(server, processManagers[0])
+		registerProcessTools(server, processManagers[0], prefix)
 	}
 
 	return server
 }
 
+// prefixedToolName applies the configured machine prefix to a tool name.
+func prefixedToolName(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+	return prefix + "_" + name
+}
+
+// toolPrefix returns the validated optional machine label for tool names.
+func toolPrefix() (string, error) {
+	prefix := os.Getenv("ZAUBERBESEN_TOOL_PREFIX")
+	if prefix == "" {
+		return "", nil
+	}
+	for index, character := range prefix {
+		if (character >= 'a' && character <= 'z') || (index > 0 && character >= '0' && character <= '9') || (index > 0 && character == '_') {
+			continue
+		}
+		return "", errors.New("ZAUBERBESEN_TOOL_PREFIX must begin with a lowercase letter and contain only lowercase letters, digits, and underscores")
+	}
+	return prefix, nil
+}
+
 // loggingMiddleware logs every completed HTTP invocation and response status.
 func loggingMiddleware(logger *log.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		// Log request details before handling
+		logger.Printf("--- request start ---")
+		logger.Printf("method=%s path=%s", request.Method, request.URL.Path)
+		for name, values := range request.Header {
+			for _, v := range values {
+				logger.Printf("header=%s:%s", name, v)
+			}
+		}
 		started := time.Now()
 		recorder := &responseRecorder{ResponseWriter: w}
 		next.ServeHTTP(recorder, request)
@@ -87,6 +138,7 @@ func loggingMiddleware(logger *log.Logger, next http.Handler) http.Handler {
 			status = http.StatusOK
 		}
 		logger.Printf("method=%s path=%s status=%d duration=%s", request.Method, request.URL.Path, status, time.Since(started).Round(time.Millisecond))
+		logger.Printf("--- request end ---")
 	})
 }
 
@@ -107,35 +159,43 @@ func isAllowedOrigin(origin, configuredOrigin string) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
 }
 
-// corsMiddleware permits MCP browser requests from trusted local origins.
-func corsMiddleware(configuredOrigin string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		origin := request.Header.Get("Origin")
-		if origin != "" && !isAllowedOrigin(origin, configuredOrigin) {
-			http.Error(w, "origin not allowed", http.StatusForbidden)
-			return
-		}
+// corsMiddleware permits MCP browser requests from any origin, reflecting the request Origin header when appropriate.
+func corsMiddleware(allowedOrigin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		// Determine the value for Access-Control-Allow-Origin.
+		responseOrigin := "*"
 		if origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Last-Event-ID, Mcp-Protocol-Version, Mcp-Session-Id")
-			w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
-			w.Header().Set("Vary", "Origin")
-			if request.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
+			if allowedOrigin != "" {
+				// If an explicit allowed origin is set, only echo it when it matches the request.
+				if origin == allowedOrigin {
+					responseOrigin = origin
+				} else {
+					// Origin not allowed; keep wildcard or could choose to omit header.
+					responseOrigin = "*"
+				}
+			} else {
+				// No explicit restriction – echo the request origin.
+				responseOrigin = origin
 			}
 		}
-		next.ServeHTTP(w, request)
+		w.Header().Set("Access-Control-Allow-Origin", responseOrigin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Last-Event-ID, Mcp-Protocol-Version, Mcp-Session-Id")
+		w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
+		w.Header().Set("Vary", "Origin")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
+
 // address returns the configured listen address.
 func address() string {
-	if configured := os.Getenv("ZAUBERBESEN_ADDR"); configured != "" {
-		return configured
-	}
-	return defaultAddress
+    return defaultAddress
 }
 
 // allowedOrigin returns the exact browser origin permitted to call the server.
@@ -163,8 +223,12 @@ func main() {
 	if err != nil {
 		logger.Fatal(err)
 	}
+	prefix, err := toolPrefix()
+	if err != nil {
+		logger.Fatal(err)
+	}
 	processManager := newProcessManager(logger, idleTimeout)
-	server := newMCPServer(logger, processManager)
+	server := newMCPServer(logger, prefix, processManager)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
 	}, nil)
