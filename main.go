@@ -22,7 +22,8 @@ const (
 	serverVersion  = "0.1.0"
 )
 
-// pingInput is the parameterless input accepted by the ping tool.
+var verboseEnabled bool
+
 type pingInput struct{}
 
 // hostnameInput is the parameterless input accepted by the hostname tool.
@@ -121,20 +122,8 @@ func toolPrefix() (string, error) {
 }
 
 // loggingMiddleware logs every completed HTTP invocation and response status when verbose mode is enabled.
-func loggingMiddleware(logger *log.Logger, verbose bool, next http.Handler) http.Handler {
-    if !verbose {
-        // No verbose logging; just forward the request.
-        return next
-    }
+func loggingMiddleware(logger *log.Logger, next http.Handler) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-        // Log request details before handling
-        logger.Printf("--- request start ---")
-        logger.Printf("method=%s path=%s", request.Method, request.URL.Path)
-        for name, values := range request.Header {
-            for _, v := range values {
-                logger.Printf("header=%s:%s", name, v)
-            }
-        }
         started := time.Now()
         recorder := &responseRecorder{ResponseWriter: w}
         next.ServeHTTP(recorder, request)
@@ -142,8 +131,19 @@ func loggingMiddleware(logger *log.Logger, verbose bool, next http.Handler) http
         if status == 0 {
             status = http.StatusOK
         }
+        // Always log basic request info.
         logger.Printf("method=%s path=%s status=%d duration=%s", request.Method, request.URL.Path, status, time.Since(started).Round(time.Millisecond))
-        logger.Printf("--- request end ---")
+        // Verbose logging includes headers and markers.
+        if verboseEnabled {
+            logger.Printf("--- request start ---")
+            logger.Printf("method=%s path=%s", request.Method, request.URL.Path)
+            for name, values := range request.Header {
+                for _, v := range values {
+                    logger.Printf("header=%s:%s", name, v)
+                }
+            }
+            logger.Printf("--- request end ---")
+        }
     })
 }
 
@@ -200,6 +200,9 @@ func corsMiddleware(allowedOrigin string, next http.Handler) http.Handler {
 
 // address returns the configured listen address.
 func address() string {
+    if addr := os.Getenv("ZAUBERBESEN_ADDR"); addr != "" {
+        return addr
+    }
     return defaultAddress
 }
 
@@ -227,6 +230,7 @@ func main() {
 	// Parse command‑line flags.
 	verbose := flag.Bool("v", false, "Enable verbose request logging (method, path, headers, timings)")
 	flag.Parse()
+	verboseEnabled = *verbose
 
 	idleTimeout, err := sessionIdleTimeout()
 	if err != nil {
@@ -243,7 +247,7 @@ func main() {
 	}, nil)
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", loggingMiddleware(logger, *verbose, corsMiddleware(allowedOrigin(), handler)))
+	mux.Handle("/mcp", loggingMiddleware(logger, corsMiddleware(allowedOrigin(), handler)))
 
 	listenAddress := address()
 	logger.Printf("zauberbesen listening on http://%s/mcp", listenAddress)
