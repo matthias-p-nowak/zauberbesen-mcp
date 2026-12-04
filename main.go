@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"net"
 	"net/http"
@@ -119,27 +120,31 @@ func toolPrefix() (string, error) {
 	return prefix, nil
 }
 
-// loggingMiddleware logs every completed HTTP invocation and response status.
-func loggingMiddleware(logger *log.Logger, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		// Log request details before handling
-		logger.Printf("--- request start ---")
-		logger.Printf("method=%s path=%s", request.Method, request.URL.Path)
-		for name, values := range request.Header {
-			for _, v := range values {
-				logger.Printf("header=%s:%s", name, v)
-			}
-		}
-		started := time.Now()
-		recorder := &responseRecorder{ResponseWriter: w}
-		next.ServeHTTP(recorder, request)
-		status := recorder.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		logger.Printf("method=%s path=%s status=%d duration=%s", request.Method, request.URL.Path, status, time.Since(started).Round(time.Millisecond))
-		logger.Printf("--- request end ---")
-	})
+// loggingMiddleware logs every completed HTTP invocation and response status when verbose mode is enabled.
+func loggingMiddleware(logger *log.Logger, verbose bool, next http.Handler) http.Handler {
+    if !verbose {
+        // No verbose logging; just forward the request.
+        return next
+    }
+    return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+        // Log request details before handling
+        logger.Printf("--- request start ---")
+        logger.Printf("method=%s path=%s", request.Method, request.URL.Path)
+        for name, values := range request.Header {
+            for _, v := range values {
+                logger.Printf("header=%s:%s", name, v)
+            }
+        }
+        started := time.Now()
+        recorder := &responseRecorder{ResponseWriter: w}
+        next.ServeHTTP(recorder, request)
+        status := recorder.status
+        if status == 0 {
+            status = http.StatusOK
+        }
+        logger.Printf("method=%s path=%s status=%d duration=%s", request.Method, request.URL.Path, status, time.Since(started).Round(time.Millisecond))
+        logger.Printf("--- request end ---")
+    })
 }
 
 // isAllowedOrigin reports whether origin is an exact override or local web UI.
@@ -219,6 +224,10 @@ func sessionIdleTimeout() (time.Duration, error) {
 // main starts the Streamable HTTP MCP server.
 func main() {
 	logger := log.New(os.Stdout, "", log.LstdFlags)
+	// Parse command‑line flags.
+	verbose := flag.Bool("v", false, "Enable verbose request logging (method, path, headers, timings)")
+	flag.Parse()
+
 	idleTimeout, err := sessionIdleTimeout()
 	if err != nil {
 		logger.Fatal(err)
@@ -234,7 +243,7 @@ func main() {
 	}, nil)
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", loggingMiddleware(logger, corsMiddleware(allowedOrigin(), handler)))
+	mux.Handle("/mcp", loggingMiddleware(logger, *verbose, corsMiddleware(allowedOrigin(), handler)))
 
 	listenAddress := address()
 	logger.Printf("zauberbesen listening on http://%s/mcp", listenAddress)
