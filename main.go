@@ -1,10 +1,9 @@
-// Package main provides the Zauberbesen MCP server executable.
 package main
 
 import (
 	"context"
 	"errors"
-	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -20,9 +19,14 @@ import (
 const (
 	defaultAddress = "0.0.0.0:8080"
 	serverVersion  = "0.1.0"
+	defaultSessionIdleTimeout = 30 * time.Minute
 )
 
-var verboseEnabled bool
+var (
+	verboseEnabled bool
+	cliPrefix       string // positional argument 1: tool prefix (may be empty)
+	cliPort         string // positional argument 2: port number (e.g., "8080")
+)
 
 type pingInput struct{}
 
@@ -74,10 +78,9 @@ func newMCPServer(logger *log.Logger, prefix string, processManagers ...*process
 		Description: "Check that the Zauberbesen MCP server is responsive.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ pingInput) (*mcp.CallToolResult, any, error) {
 		logger.Printf("tool=%s status=ok", prefixedToolName(prefix, "ping"))
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: "pong"}},
-		}, nil, nil
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil, nil
 	})
+
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        prefixedToolName(prefix, "hostname"),
 		Description: "Return the server machine hostname and configured tool prefix.",
@@ -89,7 +92,8 @@ func newMCPServer(logger *log.Logger, prefix string, processManagers ...*process
 		logger.Printf("tool=%s status=ok", prefixedToolName(prefix, "hostname"))
 		return nil, hostnameOutput{Hostname: hostname, ToolPrefix: prefix}, nil
 	})
-	registerFilesystemTools(server, prefix)
+
+	registerFilesystemTools(server, prefix, logger)
 	registerCommandTools(server, logger, prefix)
 	if len(processManagers) > 0 && processManagers[0] != nil {
 		registerProcessTools(server, processManagers[0], prefix)
@@ -106,45 +110,52 @@ func prefixedToolName(prefix, name string) string {
 	return prefix + "_" + name
 }
 
-// toolPrefix returns the validated optional machine label for tool names.
-func toolPrefix() (string, error) {
-	prefix := os.Getenv("ZAUBERBESEN_TOOL_PREFIX")
-	if prefix == "" {
+// validateToolPrefix validates the prefix according to the same rules as before.
+func validateToolPrefix(p string) (string, error) {
+	if p == "" {
 		return "", nil
 	}
-	for index, character := range prefix {
-		if (character >= 'a' && character <= 'z') || (index > 0 && character >= '0' && character <= '9') || (index > 0 && character == '_') {
+	for i, ch := range p {
+		if (ch >= 'a' && ch <= 'z') || (i > 0 && ch >= '0' && ch <= '9') || (i > 0 && ch == '_') {
 			continue
 		}
 		return "", errors.New("ZAUBERBESEN_TOOL_PREFIX must begin with a lowercase letter and contain only lowercase letters, digits, and underscores")
 	}
-	return prefix, nil
+	return p, nil
+}
+
+// toolPrefix returns the validated optional machine label for tool names.
+func toolPrefix() (string, error) {
+	prefix := cliPrefix
+	if prefix == "" {
+		prefix = os.Getenv("ZAUBERBESEN_TOOL_PREFIX")
+	}
+	return validateToolPrefix(prefix)
 }
 
 // loggingMiddleware logs every completed HTTP invocation and response status when verbose mode is enabled.
 func loggingMiddleware(logger *log.Logger, next http.Handler) http.Handler {
-    return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-        started := time.Now()
-        recorder := &responseRecorder{ResponseWriter: w}
-        next.ServeHTTP(recorder, request)
-        status := recorder.status
-        if status == 0 {
-            status = http.StatusOK
-        }
-        // Always log basic request info.
-        logger.Printf("method=%s path=%s status=%d duration=%s", request.Method, request.URL.Path, status, time.Since(started).Round(time.Millisecond))
-        // Verbose logging includes headers and markers.
-        if verboseEnabled {
-            logger.Printf("--- request start ---")
-            logger.Printf("method=%s path=%s", request.Method, request.URL.Path)
-            for name, values := range request.Header {
-                for _, v := range values {
-                    logger.Printf("header=%s:%s", name, v)
-                }
-            }
-            logger.Printf("--- request end ---")
-        }
-    })
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		started := time.Now()
+		recorder := &responseRecorder{ResponseWriter: w}
+		logger.Printf("new connection from %s", request.RemoteAddr)
+		next.ServeHTTP(recorder, request)
+		status := recorder.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		logger.Printf("method=%s path=%s status=%d duration=%s", request.Method, request.URL.Path, status, time.Since(started).Round(time.Millisecond))
+		if verboseEnabled {
+			logger.Printf("--- request start ---")
+			logger.Printf("method=%s path=%s", request.Method, request.URL.Path)
+			for name, values := range request.Header {
+				for _, v := range values {
+					logger.Printf("header=%s:%s", name, v)
+				}
+			}
+			logger.Printf("--- request end ---")
+		}
+	})
 }
 
 // isAllowedOrigin reports whether origin is an exact override or local web UI.
@@ -168,19 +179,15 @@ func isAllowedOrigin(origin, configuredOrigin string) bool {
 func corsMiddleware(allowedOrigin string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		// Determine the value for Access-Control-Allow-Origin.
 		responseOrigin := "*"
 		if origin != "" {
 			if allowedOrigin != "" {
-				// If an explicit allowed origin is set, only echo it when it matches the request.
 				if origin == allowedOrigin {
 					responseOrigin = origin
 				} else {
-					// Origin not allowed; keep wildcard or could choose to omit header.
 					responseOrigin = "*"
 				}
 			} else {
-				// No explicit restriction – echo the request origin.
 				responseOrigin = origin
 			}
 		}
@@ -197,13 +204,15 @@ func corsMiddleware(allowedOrigin string, next http.Handler) http.Handler {
 	})
 }
 
-
 // address returns the configured listen address.
 func address() string {
-    if addr := os.Getenv("ZAUBERBESEN_ADDR"); addr != "" {
-        return addr
-    }
-    return defaultAddress
+	if cliPort != "" {
+		return fmt.Sprintf("0.0.0.0:%s", cliPort)
+	}
+	if addr := os.Getenv("ZAUBERBESEN_ADDR"); addr != "" {
+		return addr
+	}
+	return defaultAddress
 }
 
 // allowedOrigin returns the exact browser origin permitted to call the server.
@@ -227,10 +236,14 @@ func sessionIdleTimeout() (time.Duration, error) {
 // main starts the Streamable HTTP MCP server.
 func main() {
 	logger := log.New(os.Stdout, "", log.LstdFlags)
-	// Parse command‑line flags.
-	verbose := flag.Bool("v", false, "Enable verbose request logging (method, path, headers, timings)")
-	flag.Parse()
-	verboseEnabled = *verbose
+	verboseEnabled = false
+
+	args := os.Args[1:]
+	if len(args) != 2 {
+		logger.Fatalf("expected exactly two arguments: <prefix> <port>")
+	}
+	cliPrefix = args[0]
+	cliPort = args[1]
 
 	idleTimeout, err := sessionIdleTimeout()
 	if err != nil {
@@ -242,9 +255,7 @@ func main() {
 	}
 	processManager := newProcessManager(logger, idleTimeout)
 	server := newMCPServer(logger, prefix, processManager)
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-		return server
-	}, nil)
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", loggingMiddleware(logger, corsMiddleware(allowedOrigin(), handler)))
@@ -253,9 +264,7 @@ func main() {
 	logger.Printf("zauberbesen listening on http://%s/mcp", listenAddress)
 	httpServer := &http.Server{Addr: listenAddress, Handler: mux}
 	serverErrors := make(chan error, 1)
-	go func() {
-		serverErrors <- httpServer.ListenAndServe()
-	}()
+	go func() { serverErrors <- httpServer.ListenAndServe() }()
 
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()

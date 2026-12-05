@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,25 @@ import (
 func TestRunDirectCommand(t *testing.T) {
 	root := t.TempDir()
 	var logs bytes.Buffer
+	if runtime.GOOS == "windows" {
+		// POSIX shell utilities do not exist on Windows; verify the plumbing with cmd.exe.
+		result, err := runCommand(context.Background(), nil, log.New(&logs, "", 0), commandSpec{
+			name:  "cmd.exe",
+			args:  []string{"/c", "echo argument"},
+			cwd:   root,
+			stdin: "input",
+		})
+		if err != nil {
+			t.Fatalf("run direct command: %v", err)
+		}
+		if !strings.Contains(result.Stdout, "argument") || result.ExitCode != 0 || result.TimedOut {
+			t.Fatalf("direct result = %#v", result)
+		}
+		if !strings.Contains(logs.String(), "command_start") || !strings.Contains(logs.String(), "exit_code=0") {
+			t.Fatalf("command lifecycle not logged: %s", logs.String())
+		}
+		return
+	}
 	result, err := runCommand(context.Background(), nil, log.New(&logs, "", 0), commandSpec{
 		name:  "bash",
 		args:  []string{"-c", `printf '%s|' "$1"; pwd; cat`, "direct", "argument"},
@@ -35,6 +55,20 @@ func TestRunDirectCommand(t *testing.T) {
 
 // TestRunShellCommand verifies separated streams and nonzero exit status.
 func TestRunShellCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows uses cmd.exe: separated streams via redirects and exit /c codes.
+		result, err := runCommand(context.Background(), nil, log.New(&bytes.Buffer{}, "", 0), commandSpec{
+			name: "cmd.exe",
+			args: []string{"/c", "echo out & echo err 1>&2 & exit 7"},
+		})
+		if err != nil {
+			t.Fatalf("run shell command: %v", err)
+		}
+		if !strings.Contains(result.Stdout, "out") || !strings.Contains(result.Stderr, "err") || result.ExitCode != 7 || result.TimedOut {
+			t.Fatalf("shell result = %#v", result)
+		}
+		return
+	}
 	result, err := runCommand(context.Background(), nil, log.New(&bytes.Buffer{}, "", 0), commandSpec{
 		name: "bash",
 		args: []string{"-lc", `printf out; printf err >&2; exit 7`},
@@ -48,8 +82,32 @@ func TestRunShellCommand(t *testing.T) {
 	}
 }
 
+// TestShellSpec verifies the platform shell invocation and that it runs.
+func TestShellSpec(t *testing.T) {
+	name, args := shellSpec("echo ok")
+	if runtime.GOOS == "windows" {
+		if name != "cmd.exe" || len(args) != 2 || args[0] != "/c" || args[1] != "echo ok" {
+			t.Fatalf("unexpected shell spec = %s %q", name, args)
+		}
+	} else {
+		if name != "bash" || len(args) != 2 || args[0] != "-lc" || args[1] != "echo ok" {
+			t.Fatalf("unexpected shell spec = %s %q", name, args)
+		}
+	}
+	result, err := runCommand(context.Background(), nil, log.New(&bytes.Buffer{}, "", 0), commandSpec{name: name, args: args})
+	if err != nil {
+		t.Fatalf("run shell spec: %v", err)
+	}
+	if !strings.Contains(result.Stdout, "ok") || result.ExitCode != 0 {
+		t.Fatalf("shell spec result = %#v", result)
+	}
+}
+
 // TestRunCommandTruncatesStreams verifies independent 64 KiB stream limits.
 func TestRunCommandTruncatesStreams(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX coreutils (head, tr)")
+	}
 	result, err := runCommand(context.Background(), nil, log.New(&bytes.Buffer{}, "", 0), commandSpec{
 		name: "bash",
 		args: []string{"-lc", `head -c 70000 /dev/zero | tr '\0' x; head -c 70000 /dev/zero | tr '\0' y >&2`},
@@ -74,6 +132,9 @@ func TestCappedCommandBufferBoundsInvalidUTF8(t *testing.T) {
 
 // TestRunCommandTimeout verifies timeout termination and result reporting.
 func TestRunCommandTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX coreutils (sleep)")
+	}
 	started := time.Now()
 	result, err := runCommand(context.Background(), nil, log.New(&bytes.Buffer{}, "", 0), commandSpec{
 		name: "bash", args: []string{"-lc", "sleep 10"}, timeoutSeconds: 1,

@@ -32,11 +32,19 @@ func TestListFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list flat: %v", err)
 	}
-	if !strings.Contains(flat.Text, filepath.Join(root, ".hidden")+"\tfile\t") {
-		t.Fatalf("flat listing omits hidden file: %s", flat.Text)
+	if strings.Contains(flat.Text, ".hidden") {
+		t.Fatalf("flat listing unexpectedly includes hidden file: %s", flat.Text)
 	}
 	if strings.Contains(flat.Text, "file.txt") {
 		t.Fatalf("flat listing unexpectedly recursed: %s", flat.Text)
+	}
+
+	flatHidden, err := listFiles(listFilesInput{Path: root, Hidden: true})
+	if err != nil {
+		t.Fatalf("list flat with hidden: %v", err)
+	}
+	if !strings.Contains(flatHidden.Text, filepath.Join(root, ".hidden")+"\tfile\t") {
+		t.Fatalf("flat listing with hidden omits hidden file: %s", flatHidden.Text)
 	}
 
 	recursive, err := listFiles(listFilesInput{Path: root, Recursive: true})
@@ -46,12 +54,32 @@ func TestListFiles(t *testing.T) {
 	if !strings.Contains(recursive.Text, filepath.Join(root, "nested", "file.txt")) {
 		t.Fatalf("recursive listing omits nested file: %s", recursive.Text)
 	}
+	if strings.Contains(recursive.Text, ".hidden") {
+		t.Fatalf("recursive listing unexpectedly includes hidden file: %s", recursive.Text)
+	}
+
+	mustWriteTestFile(t, filepath.Join(root, ".hidden_dir", "inner.txt"), "x\n")
+	recursive, err = listFiles(listFilesInput{Path: root, Recursive: true})
+	if err != nil {
+		t.Fatalf("list recursive with hidden dir: %v", err)
+	}
+	if strings.Contains(recursive.Text, ".hidden_dir") {
+		t.Fatalf("recursive listing unexpectedly includes hidden directory: %s", recursive.Text)
+	}
+
+	recursiveHidden, err := listFiles(listFilesInput{Path: root, Recursive: true, Hidden: true})
+	if err != nil {
+		t.Fatalf("list recursive with hidden: %v", err)
+	}
+	if !strings.Contains(recursiveHidden.Text, filepath.Join(root, ".hidden_dir", "inner.txt")) {
+		t.Fatalf("recursive listing with hidden omits hidden directory contents: %s", recursiveHidden.Text)
+	}
 
 	limited, err := listFiles(listFilesInput{Path: root, Recursive: true, Limit: 1})
 	if err != nil {
 		t.Fatalf("list limited: %v", err)
 	}
-	if !limited.Truncated || limited.Omitted != 2 {
+	if !limited.Truncated || limited.Omitted != 1 {
 		t.Fatalf("limited listing = truncated:%v omitted:%d text:%q", limited.Truncated, limited.Omitted, limited.Text)
 	}
 	if _, err := listFiles(listFilesInput{Path: root, Limit: maxListingLimit + 1}); err == nil {
@@ -79,6 +107,38 @@ func TestGrepFiles(t *testing.T) {
 	}
 	if !strings.Contains(fixed.Text, "one.go:2:a.b") || strings.Contains(fixed.Text, "aXb") {
 		t.Fatalf("unexpected fixed results: %s", fixed.Text)
+	}
+}
+
+// TestGrepFilesHidden verifies hidden files are excluded unless hidden is true.
+func TestGrepFilesHidden(t *testing.T) {
+	root := t.TempDir()
+	mustWriteTestFile(t, filepath.Join(root, ".hidden.go"), "alpha\n")
+	mustWriteTestFile(t, filepath.Join(root, ".hidden_dir", "inner.go"), "alpha\n")
+	mustWriteTestFile(t, filepath.Join(root, "visible.go"), "alpha\n")
+
+	withoutHidden, err := grepFiles(grepInput{Path: root, Pattern: `^alpha`})
+	if err != nil {
+		t.Fatalf("default grep: %v", err)
+	}
+	if strings.Contains(withoutHidden.Text, ".hidden") || !strings.Contains(withoutHidden.Text, "visible.go:1:alpha") {
+		t.Fatalf("default grep unexpectedly included hidden files: %s", withoutHidden.Text)
+	}
+
+	withHidden, err := grepFiles(grepInput{Path: root, Pattern: `^alpha`, Hidden: true})
+	if err != nil {
+		t.Fatalf("hidden grep: %v", err)
+	}
+	if !strings.Contains(withHidden.Text, ".hidden.go:1:alpha") || !strings.Contains(withHidden.Text, "inner.go:1:alpha") {
+		t.Fatalf("hidden grep omits hidden files: %s", withHidden.Text)
+	}
+
+	explicit, err := grepFiles(grepInput{Path: filepath.Join(root, ".hidden.go"), Pattern: `^alpha`})
+	if err != nil {
+		t.Fatalf("explicit hidden file grep: %v", err)
+	}
+	if !strings.Contains(explicit.Text, ".hidden.go:1:alpha") {
+		t.Fatalf("explicit hidden file grep omitted file: %s", explicit.Text)
 	}
 }
 

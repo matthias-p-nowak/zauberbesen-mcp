@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -30,9 +29,9 @@ type execInput struct {
 	Progress       bool     `json:"progress,omitempty" jsonschema:"send MCP progress notifications when the client provides a progress token"`
 }
 
-// shellInput describes Bash command execution.
+// shellInput describes Bash command execution on Unix and cmd.exe on Windows.
 type shellInput struct {
-	Command        string `json:"command" jsonschema:"command string passed to bash -lc"`
+	Command        string `json:"command" jsonschema:"command string passed to the platform shell"`
 	Cwd            string `json:"cwd,omitempty" jsonschema:"working directory, defaults to the server current directory"`
 	Stdin          string `json:"stdin,omitempty" jsonschema:"one-shot standard input closed after writing"`
 	TimeoutSeconds int64  `json:"timeoutSeconds,omitempty" jsonschema:"timeout in seconds, defaults to 300"`
@@ -132,13 +131,14 @@ func registerCommandTools(server *mcp.Server, logger *log.Logger, prefix string)
 			})
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "shell"), Description: "Execute a command string through bash -lc."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "shell"), Description: "Execute a command string through the platform shell (bash -lc on Unix, cmd /c on Windows)."},
 		func(ctx context.Context, request *mcp.CallToolRequest, input shellInput) (*mcp.CallToolResult, commandOutput, error) {
 			if input.Command == "" {
 				return nil, commandOutput{}, errors.New("command is required")
 			}
+			name, args := shellSpec(input.Command)
 			output, err := runCommand(ctx, request, logger, commandSpec{
-				name: "bash", args: []string{"-lc", input.Command}, cwd: input.Cwd, stdin: input.Stdin,
+				name: name, args: args, cwd: input.Cwd, stdin: input.Stdin,
 				timeoutSeconds: input.TimeoutSeconds, progress: input.Progress,
 			})
 			return nil, output, err
@@ -157,16 +157,12 @@ func runCommand(parent context.Context, request *mcp.CallToolRequest, logger *lo
 	command := exec.CommandContext(ctx, spec.name, spec.args...)
 	command.Dir = spec.cwd
 	command.Stdin = strings.NewReader(spec.stdin)
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setupCommandProcessAttr(command)
 	command.Cancel = func() error {
 		if command.Process == nil {
 			return nil
 		}
-		err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
+		return killProcessTree(command.Process.Pid)
 	}
 
 	var stdout cappedCommandBuffer

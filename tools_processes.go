@@ -8,21 +8,20 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const defaultSessionIdleTimeout = 30 * time.Minute
 
 // startProcessInput describes a direct or Bash-backed interactive process.
 type startProcessInput struct {
-	Mode       string   `json:"mode" jsonschema:"exec for direct execution or shell for bash -lc"`
+	Mode       string   `json:"mode" jsonschema:"exec for direct execution or shell for the platform shell (bash -lc on Unix, cmd /c on Windows)"`
 	Executable string   `json:"executable,omitempty" jsonschema:"executable required in exec mode"`
 	Args       []string `json:"args,omitempty" jsonschema:"arguments used in exec mode"`
 	Command    string   `json:"command,omitempty" jsonschema:"command string required in shell mode"`
@@ -353,8 +352,8 @@ func (m *processManager) stop(session *processSession, status string) {
 		}
 		session.mu.Unlock()
 		if session.cmd.Process != nil {
-			err := syscall.Kill(-session.cmd.Process.Pid, syscall.SIGKILL)
-			if err != nil && !errors.Is(err, syscall.ESRCH) {
+			err := killProcessTree(session.cmd.Process.Pid)
+			if err != nil && !errors.Is(err, os.ErrProcessDone) {
 				m.logger.Printf("process_kill_failed session_id=%s error=%v", session.id, err)
 			}
 		}
@@ -424,12 +423,13 @@ func interactiveCommand(input startProcessInput) (*exec.Cmd, error) {
 		if input.Executable != "" || len(input.Args) != 0 {
 			return nil, errors.New("executable and args are not valid in shell mode")
 		}
-		command = exec.Command("bash", "-lc", input.Command)
+		name, args := shellSpec(input.Command)
+		command = exec.Command(name, args...)
 	default:
 		return nil, errors.New("mode must be exec or shell")
 	}
 	command.Dir = input.Cwd
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setupCommandProcessAttr(command)
 	return command, nil
 }
 

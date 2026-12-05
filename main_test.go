@@ -116,19 +116,19 @@ func TestHostnameAndPrefixedTools(t *testing.T) {
 	}
 }
 
-// TestAddress verifies the documented default and environment override.
+// TestAddress verifies the documented default and positional argument handling.
 func TestAddress(t *testing.T) {
-	t.Setenv("ZAUBERBESEN_ADDR", "")
+	cliPort = ""
 	if got := address(); got != defaultAddress {
 		t.Fatalf("default address = %q, want %q", got, defaultAddress)
 	}
-	t.Setenv("ZAUBERBESEN_ADDR", "127.0.0.1:9090")
-	if got := address(); got != "127.0.0.1:9090" {
+	cliPort = "9090"
+	if got := address(); got != "0.0.0.0:9090" {
 		t.Fatalf("configured address = %q", got)
 	}
 }
 
-// TestToolPrefix verifies optional prefix parsing and validation.
+// TestToolPrefix verifies optional prefix parsing and validation using positional argument.
 func TestToolPrefix(t *testing.T) {
 	tests := []struct {
 		value   string
@@ -144,6 +144,7 @@ func TestToolPrefix(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.value, func(t *testing.T) {
+			cliPrefix = ""
 			t.Setenv("ZAUBERBESEN_TOOL_PREFIX", test.value)
 			got, err := toolPrefix()
 			if (err != nil) != test.wantErr {

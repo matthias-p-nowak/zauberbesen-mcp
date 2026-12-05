@@ -18,10 +18,10 @@ text `pong`.
 The server exposes a parameterless `hostname` tool. It returns the hostname
 reported by the operating system together with the configured tool prefix.
 
-`ZAUBERBESEN_TOOL_PREFIX` may set a stable machine label for clients that use
-multiple Zauberbesen servers. When set to `tux`, every registered tool name is
-prefixed with `tux_`, including `tux_hostname` and `tux_exec`. When unset, all
-existing names remain unchanged.
+The tool prefix is supplied as the first positional command‑line argument.
+When set to `tux`, every registered tool name is prefixed with `tux_`,
+including `tux_hostname` and `tux_exec`. When the argument is an empty string,
+all existing names remain unchanged.
 
 The prefix must begin with a lowercase ASCII letter and contain only lowercase
 ASCII letters, digits, and underscores. Invalid values prevent server startup.
@@ -30,12 +30,12 @@ that tool names remain stable when hostnames change.
 
 ## Operation
 
-The server listens on `0.0.0.0:8080` by default. The `ZAUBERBESEN_ADDR`
-environment variable may override the listen address. Each HTTP request is
-logged to standard output after completion with its method, path, and response
-status.
+The server listens on `0.0.0.0:8080` by default. The bind port is supplied as
+the second positional command‑line argument. If omitted, the default port
+`8080` is used. Each HTTP request is logged to standard output after
+completion with its method, path, and response status.
 
-For direct browser access, the server reads the browser-supplied `Origin`
+For direct browser access, the server reads the browser‑supplied `Origin`
 header. HTTP and HTTPS origins whose host is loopback or a private IP address
 are allowed automatically. `ZAUBERBESEN_ALLOWED_ORIGIN` may name one exact
 origin as an override, for example when the UI uses a local hostname. The
@@ -44,7 +44,7 @@ MCP Streamable HTTP. Other origins are rejected rather than reflected.
 
 ## Filesystem tools
 
-Zauberbesen applies no path allowlist or application-level permission checks.
+Zauberbesen applies no path allowlist or application‑level permission checks.
 Filesystem access is limited only by the container environment and the OS user
 running the server.
 
@@ -54,31 +54,35 @@ The server provides these tools:
   Relative filesystem paths and omitted command working directories resolve
   from this directory.
 - `list_files(path, recursive?, limit?, hidden?)` lists one directory level by default
-  or walks recursively when requested. Results include hidden entries unless the optional `hidden` flag is set to `false` (default is `true`).
-- `grep(pattern, path, glob?, fixed?)` searches file contents. `pattern` is a
-  regular expression by default; `fixed: true` selects literal matching.
-- `read_file(path, startLine?, endLine?)` reads a complete file or a 1-based,
+  or walks recursively when requested. Hidden entries (names starting with `.`) are
+  excluded unless the optional `hidden` flag is set to `true` (default is `false`).
+- `grep(pattern, path, glob?, fixed?, hidden?)` searches file contents. Hidden files
+  and directories are excluded unless the optional `hidden` flag is set to `true`
+  (default is `false`). `pattern` is a regular expression by default; `fixed: true`
+  selects literal matching.
+- `read_file(path, startLine?, endLine?)` reads a complete file or a 1‑based,
   inclusive line range and returns numbered lines.
 - `edit_file(path, oldText, newText)` performs an exact replacement and fails
   unless `oldText` occurs exactly once.
 - `write_file(path, content)` creates or replaces a complete file.
 - `write_lines(path, startLine, endLine, newText)` replaces an existing,
-  1-based inclusive line range. Content outside the range and the file's final
+  1‑based inclusive line range. Content outside the range and the file's final
   newline state are preserved. Insertions use `edit_file` instead.
 
 ## Synchronous command tools
 
 Zauberbesen applies no executable allowlist, shell filtering, path restriction,
-or other application-level permission check. Commands inherit the permissions
+or other application‑level permission check. Commands inherit the permissions
 and environment of the server process.
 
 - `exec` launches an executable directly with an argument array.
-- `shell` executes a command string through `bash -lc`.
+- `shell` executes a command string through the platform shell
+  (`bash -lc` on Unix, `cmd /c` on Windows).
 
-Both tools accept an optional working directory, a one-shot stdin string, a
-caller-overridable timeout, and an optional progress-notification mode. Stdin
+Both tools accept an optional working directory, a one‑shot stdin string, a
+caller‑overridable timeout, and an optional progress‑notification mode. Stdin
 is closed after the supplied string is written. The default timeout is 300
-seconds and there is no application-level maximum. Cancelling the MCP request
+seconds and there is no application‑level maximum. Cancelling the MCP request
 cancels the command.
 
 The server logs command startup immediately. The final result reports stdout,
@@ -88,12 +92,12 @@ notifications while retaining the same final result contract.
 
 ## Interactive process sessions
 
-Non-PTY interactive sessions support processes such as servers, REPLs, and
-line-oriented prompts. Full-screen terminal applications are out of scope.
+Non‑PTY interactive sessions support processes such as servers, REPLs, and
+line‑oriented prompts. Full‑screen terminal applications are out of scope.
 
 - `start_process` starts a session and returns its session ID. `mode: "exec"`
   accepts an executable and arguments; `mode: "shell"` accepts a command for
-  `bash -lc`. Both modes accept an optional working directory.
+  the platform shell (`bash -lc` on Unix, `cmd /c` on Windows). Both modes accept an optional working directory.
 - `write_stdin(sessionId, input, close?)` writes input to a running session and
   may close stdin after the write so programs waiting for EOF can finish.
 - `poll_process(sessionId)` returns unread stdout and stderr, process status,
@@ -114,4 +118,3 @@ Ordinary textual tool results are limited to 64 KiB, with no caller override.
 Truncated results report `truncated: true`. The command limit applies
 separately to stdout and stderr. Truncated file listings and grep results also
 report how many entries or matches were omitted.
-

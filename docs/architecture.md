@@ -24,12 +24,13 @@ locally. The logging response writer preserves HTTP streaming by forwarding
 containing the operating-system hostname and configured tool prefix. Both
 record a successful tool status on standard output.
 
-At startup, `toolPrefix` reads `ZAUBERBESEN_TOOL_PREFIX` and accepts an empty
-value or a lowercase ASCII identifier that begins with a letter and continues
-with letters, digits, or underscores. Invalid values stop startup. Every tool
-registration passes its canonical name through `prefixedToolName`, which adds
-the configured prefix and an underscore while leaving names unchanged by
-default.
+At startup, `toolPrefix` reads the prefix supplied as the first positional
+argument (or falls back to the `ZAUBERBESEN_TOOL_PREFIX` environment variable
+for backward compatibility). The value must be empty or a lowercase ASCII
+identifier that begins with a letter and continues with letters, digits, or
+underscores. Invalid values stop startup. Every tool registration passes its
+canonical name through `prefixedToolName`, which adds the configured prefix and
+an underscore while leaving names unchanged by default.
 
 `registerFilesystemTools` registers `current_directory`, `list_files`, `grep`,
 `read_file`, `edit_file`, `write_file`, and `write_lines`. Their typed MCP
@@ -42,9 +43,12 @@ require valid UTF-8. Existing-file writes preserve permission bits, while new
 files use mode `0644`; parent directories must already exist.
 
 Listings are deterministic and enforce a default 1,000-entry limit with a
-10,000-entry maximum. Grep walks regular files, reports file and line numbers,
-and uses Go regular expressions. Its optional glob uses Go filepath matching
-against both the path relative to the search root and the basename.
+10,000-entry maximum. Listing and grep walking exclude hidden entries (names
+starting with a dot) by default; both tools accept `hidden: true` to include
+them, and an explicitly supplied hidden path is still honored. Grep walks
+regular files, reports file and line numbers, and uses Go regular expressions.
+Its optional glob uses Go filepath matching against both the path relative to
+the search root and the basename.
 
 The shared bounded-text accumulator retains complete result items up to 64 KiB
 and reports truncation plus the number of omitted items. This applies to
@@ -52,8 +56,9 @@ listing entries, grep matches, and numbered read lines.
 
 `registerCommandTools` registers synchronous `exec` and `shell` handlers from
 `tools_commands.go`. Both normalize into a shared command runner. `exec` passes
-an executable and argument array directly to `os/exec`; `shell` invokes
-`bash -lc` with the supplied command.
+an executable and argument array directly to `os/exec`; `shell` invokes the
+platform shell (`bash -lc` on Unix, `cmd /c` on Windows) with the supplied
+command.
 
 The runner uses a five-minute default context timeout, accepts positive
 caller overrides, and connects the supplied stdin string before closing stdin.
@@ -91,16 +96,18 @@ prefix validation.
 `processManager` in `tools_processes.go` owns non-PTY sessions across MCP
 requests and registers `start_process`, `write_stdin`, `poll_process`, and
 `terminate_process`. Session IDs are random 128-bit values encoded as hex.
-Direct mode uses `os/exec` without shell parsing; shell mode uses `bash -lc`.
+Direct mode uses `os/exec` without shell parsing; shell mode uses the platform shell
+(`bash -lc` on Unix, `cmd /c` on Windows).
 
-Each process runs in a separate Unix process group and has pipe-backed stdin,
-stdout, and stderr. `write_stdin` serializes writes and can close stdin after a
+Each process runs with pipe-backed stdin, stdout, and stderr. On Unix, each
+process also runs in its own process group; on Windows, processes are killed
+via `taskkill`. `write_stdin` serializes writes and can close stdin after a
 write. Polling atomically drains each output ring and returns process status and
 exit code. Explicit termination kills the process group, waits for collection,
 returns remaining output, and removes the session.
 
 Stdout and stderr have independent 64 KiB newest-data ring buffers. Overflow
-discards the oldest unread bytes and increments the dropped-byte count returned
+ discards the oldest unread bytes and increments the dropped-byte count returned
 by the next poll. Polling resets each buffer and its counter.
 
 The manager's cleanup loop checks inactivity at a bounded interval. Sessions
@@ -116,5 +123,3 @@ closes the process manager and gracefully shuts down the HTTP server with a
 Interactive tests cover direct and shell modes, stdin and EOF, output draining,
 newest-data overflow accounting, termination, expiration, validation, and
 configuration. The suite passes under Go's race detector.
-
-

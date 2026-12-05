@@ -3,13 +3,27 @@ package main
 import (
 	"bytes"
 	"log"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
+// longRunningCommand returns a shell command that stays alive for roughly ten
+// seconds on the host platform.
+func longRunningCommand() string {
+	if runtime.GOOS == "windows" {
+		// ping is a built-in Windows command; -n 11 sleeps ~10 seconds.
+		return "ping -n 11 127.0.0.1 > nul"
+	}
+	return "sleep 10"
+}
+
 // TestInteractiveShellSession verifies start, stdin, poll, and separated output.
 func TestInteractiveShellSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX shell utilities (read, printf, redirects)")
+	}
 	manager := newProcessManager(log.New(&bytes.Buffer{}, "", 0), time.Minute)
 	t.Cleanup(manager.Close)
 	started, err := manager.Start(startProcessInput{
@@ -44,6 +58,9 @@ func TestInteractiveShellSession(t *testing.T) {
 
 // TestInteractiveExecSession verifies direct mode and stdin closure.
 func TestInteractiveExecSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX coreutils (cat)")
+	}
 	manager := newProcessManager(log.New(&bytes.Buffer{}, "", 0), time.Minute)
 	t.Cleanup(manager.Close)
 	started, err := manager.Start(startProcessInput{Mode: "exec", Executable: "cat"})
@@ -80,7 +97,7 @@ func TestOutputRing(t *testing.T) {
 func TestTerminateProcess(t *testing.T) {
 	manager := newProcessManager(log.New(&bytes.Buffer{}, "", 0), time.Minute)
 	t.Cleanup(manager.Close)
-	started, err := manager.Start(startProcessInput{Mode: "shell", Command: "sleep 10"})
+	started, err := manager.Start(startProcessInput{Mode: "shell", Command: longRunningCommand()})
 	if err != nil {
 		t.Fatalf("start process: %v", err)
 	}
@@ -100,7 +117,7 @@ func TestTerminateProcess(t *testing.T) {
 func TestProcessSessionExpiry(t *testing.T) {
 	manager := newProcessManager(log.New(&bytes.Buffer{}, "", 0), 30*time.Millisecond)
 	t.Cleanup(manager.Close)
-	started, err := manager.Start(startProcessInput{Mode: "shell", Command: "sleep 10"})
+	started, err := manager.Start(startProcessInput{Mode: "shell", Command: longRunningCommand()})
 	if err != nil {
 		t.Fatalf("start process: %v", err)
 	}

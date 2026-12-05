@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ type listFilesInput struct {
 	Path      string `json:"path" jsonschema:"file or directory path to list"`
 	Recursive bool   `json:"recursive,omitempty" jsonschema:"walk directories recursively"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"maximum entries to return, defaults to 1000 and cannot exceed 10000"`
+	Hidden    bool   `json:"hidden,omitempty" jsonschema:"include hidden entries, defaults to false"`
 }
 
 // grepInput describes a content search request.
@@ -42,6 +44,7 @@ type grepInput struct {
 	Path    string `json:"path" jsonschema:"file or directory to search"`
 	Glob    string `json:"glob,omitempty" jsonschema:"optional filepath glob applied to searched files"`
 	Fixed   bool   `json:"fixed,omitempty" jsonschema:"treat pattern as literal text"`
+	Hidden  bool   `json:"hidden,omitempty" jsonschema:"include hidden files, defaults to false"`
 }
 
 // readFileInput describes a complete or ranged file read.
@@ -95,39 +98,45 @@ func (b *boundedText) output() textOutput {
 }
 
 // registerFilesystemTools adds all accepted filesystem tools to server.
-func registerFilesystemTools(server *mcp.Server, prefix string) {
+func registerFilesystemTools(server *mcp.Server, prefix string, logger *log.Logger) {
 	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "current_directory"), Description: "Return the server process working directory used for relative paths."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, textOutput, error) {
 			output, err := currentDirectory()
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "list_files"), Description: "List files without applying an application-level path restriction."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "list_files"), Description: "List files without applying an application-level path restriction. Hidden entries are excluded unless hidden is true."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input listFilesInput) (*mcp.CallToolResult, textOutput, error) {
+			logger.Printf("tool=%s args=%+v", prefixedToolName(prefix, "list_files"), input)
 			output, err := listFiles(input)
 			return nil, output, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "grep"), Description: "Search file contents using a regular expression or literal text."},
+	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "grep"), Description: "Search file contents using a regular expression or literal text. Hidden files are excluded unless hidden is true."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input grepInput) (*mcp.CallToolResult, textOutput, error) {
+			logger.Printf("tool=%s args=%+v", prefixedToolName(prefix, "grep"), input)
 			output, err := grepFiles(input)
 			return nil, output, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "read_file"), Description: "Read a file or a 1-based inclusive line range."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input readFileInput) (*mcp.CallToolResult, textOutput, error) {
+			logger.Printf("tool=%s args=%+v", prefixedToolName(prefix, "read_file"), input)
 			output, err := readFile(input)
 			return nil, output, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "edit_file"), Description: "Replace text that occurs exactly once in a file."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input editFileInput) (*mcp.CallToolResult, textOutput, error) {
+			logger.Printf("tool=%s args=%+v", prefixedToolName(prefix, "edit_file"), input)
 			output, err := editFile(input)
 			return nil, output, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "write_file"), Description: "Create or replace a complete file."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input writeFileInput) (*mcp.CallToolResult, textOutput, error) {
+			logger.Printf("tool=%s args=%+v", prefixedToolName(prefix, "write_file"), input)
 			output, err := writeFile(input)
 			return nil, output, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: prefixedToolName(prefix, "write_lines"), Description: "Replace an existing 1-based inclusive line range."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input writeLinesInput) (*mcp.CallToolResult, textOutput, error) {
+			logger.Printf("tool=%s args=%+v", prefixedToolName(prefix, "write_lines"), input)
 			output, err := writeLines(input)
 			return nil, output, err
 		})
@@ -142,7 +151,7 @@ func currentDirectory() (textOutput, error) {
 	return textOutput{Text: directory + "\n"}, nil
 }
 
-// listFiles lists a path deterministically and includes hidden entries.
+// listFiles lists a path deterministically and excludes hidden entries by default.
 func listFiles(input listFilesInput) (textOutput, error) {
 	if input.Path == "" {
 		return textOutput{}, errors.New("path is required")
@@ -158,6 +167,7 @@ func listFiles(input listFilesInput) (textOutput, error) {
 	if err != nil {
 		return textOutput{}, err
 	}
+	isHidden := func(name string) bool { return strings.HasPrefix(name, ".") }
 	var output boundedText
 	entryCount := 0
 	addEntry := func(path string, entry fs.FileInfo) {
@@ -188,6 +198,9 @@ func listFiles(input listFilesInput) (textOutput, error) {
 			return textOutput{}, readErr
 		}
 		for _, entry := range entries {
+			if !input.Hidden && isHidden(entry.Name()) {
+				continue
+			}
 			entryInfo, infoErr := entry.Info()
 			if infoErr != nil {
 				return textOutput{}, infoErr
@@ -200,9 +213,16 @@ func listFiles(input listFilesInput) (textOutput, error) {
 		if walkErr != nil {
 			return walkErr
 		}
-		if path != input.Path {
-			addEntry(path, entry)
+		if path == input.Path {
+			return nil
 		}
+		if !input.Hidden && isHidden(filepath.Base(path)) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		addEntry(path, entry)
 		return nil
 	})
 	return output.output(), err
@@ -230,6 +250,7 @@ func grepFiles(input grepInput) (textOutput, error) {
 	if err != nil {
 		return textOutput{}, err
 	}
+	isHidden := func(name string) bool { return strings.HasPrefix(name, ".") }
 	var output boundedText
 	search := func(path string) error {
 		if input.Glob != "" {
@@ -271,6 +292,15 @@ func grepFiles(input grepInput) (textOutput, error) {
 		err = filepath.WalkDir(input.Path, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
+			}
+			if path == input.Path {
+				return nil
+			}
+			if !input.Hidden && isHidden(entry.Name()) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if entry.Type().IsRegular() {
 				return search(path)
