@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -154,16 +155,10 @@ func runCommand(parent context.Context, request *mcp.CallToolRequest, logger *lo
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	command := exec.CommandContext(ctx, spec.name, spec.args...)
+	command := exec.Command(spec.name, spec.args...)
 	command.Dir = spec.cwd
 	command.Stdin = strings.NewReader(spec.stdin)
 	setupCommandProcessAttr(command)
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return killProcessTree(command.Process.Pid)
-	}
 
 	var stdout cappedCommandBuffer
 	var stderr cappedCommandBuffer
@@ -179,7 +174,7 @@ func runCommand(parent context.Context, request *mcp.CallToolRequest, logger *lo
 
 	done := make(chan struct{})
 	go reportCommandProgress(ctx, &reporter, done)
-	runErr := command.Run()
+	runErr := runCommandIO(ctx, command)
 	close(done)
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 
@@ -202,6 +197,78 @@ func runCommand(parent context.Context, request *mcp.CallToolRequest, logger *lo
 		return commandOutput{}, fmt.Errorf("start command: %w", runErr)
 	}
 	return result, nil
+}
+
+// runCommandIO owns the pipes so cancellation remains effective until all I/O
+// completes, even after the direct process exits and leaves descendants behind.
+func runCommandIO(ctx context.Context, command *exec.Cmd) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Pipe order is stdin, stdout, stderr; each pair holds its read/write ends.
+	var pipes [3][2]*os.File
+	defer func() {
+		for _, pair := range pipes {
+			for _, file := range pair {
+				if file != nil {
+					_ = file.Close()
+				}
+			}
+		}
+	}()
+	for i := range pipes {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		pipes[i] = [2]*os.File{reader, writer}
+	}
+	stdin, stdout, stderr := command.Stdin, command.Stdout, command.Stderr
+	command.Stdin, command.Stdout, command.Stderr = pipes[0][0], pipes[1][1], pipes[2][1]
+	if err := command.Start(); err != nil {
+		return err
+	}
+	// Close the parent's copies of the child's pipe endpoints to permit EOF.
+	_ = pipes[0][0].Close()
+	_ = pipes[1][1].Close()
+	_ = pipes[2][1].Close()
+
+	var copying sync.WaitGroup
+	copying.Add(3)
+	go func() {
+		defer copying.Done()
+		_, _ = io.Copy(pipes[0][1], stdin)
+		_ = pipes[0][1].Close()
+	}()
+	go func() {
+		defer copying.Done()
+		_, _ = io.Copy(stdout, pipes[1][0])
+	}()
+	go func() {
+		defer copying.Done()
+		_, _ = io.Copy(stderr, pipes[2][0])
+	}()
+
+	finished := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			_ = killProcessTree(command.Process.Pid)
+			// Detached children may retain inherited descriptors after the group
+			// is killed. Closing our endpoints also unblocks every copier.
+			_ = pipes[0][1].Close()
+			_ = pipes[1][0].Close()
+			_ = pipes[2][0].Close()
+		}
+	}()
+	err := command.Wait()
+	copying.Wait()
+	close(finished)
+	<-watcherDone
+	return err
 }
 
 // commandTimeout validates and converts a caller timeout or returns the default.

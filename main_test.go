@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -144,8 +143,7 @@ func TestToolPrefix(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.value, func(t *testing.T) {
-			cliPrefix = ""
-			t.Setenv("ZAUBERBESEN_TOOL_PREFIX", test.value)
+			cliPrefix = test.value
 			got, err := toolPrefix()
 			if (err != nil) != test.wantErr {
 				t.Fatalf("toolPrefix() error = %v, wantErr %v", err, test.wantErr)
@@ -157,22 +155,6 @@ func TestToolPrefix(t *testing.T) {
 	}
 }
 
-// TestSessionIdleTimeout verifies the default and startup environment override.
-func TestSessionIdleTimeout(t *testing.T) {
-	t.Setenv("ZAUBERBESEN_SESSION_IDLE_TIMEOUT", "")
-	if got, err := sessionIdleTimeout(); err != nil || got != defaultSessionIdleTimeout {
-		t.Fatalf("default idle timeout = %s, %v", got, err)
-	}
-	t.Setenv("ZAUBERBESEN_SESSION_IDLE_TIMEOUT", "45m")
-	if got, err := sessionIdleTimeout(); err != nil || got != 45*time.Minute {
-		t.Fatalf("configured idle timeout = %s, %v", got, err)
-	}
-	t.Setenv("ZAUBERBESEN_SESSION_IDLE_TIMEOUT", "invalid")
-	if _, err := sessionIdleTimeout(); err == nil {
-		t.Fatal("invalid idle timeout did not fail")
-	}
-}
-
 // TestCORSMiddleware verifies direct browser preflight handling.
 func TestCORSMiddleware(t *testing.T) {
 	const origin = "http://192.168.0.32:9931"
@@ -181,7 +163,7 @@ func TestCORSMiddleware(t *testing.T) {
 	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	recorder := httptest.NewRecorder()
 
-	corsMiddleware("", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	corsMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("preflight reached MCP handler")
 	})).ServeHTTP(recorder, request)
 
@@ -196,46 +178,29 @@ func TestCORSMiddleware(t *testing.T) {
 	}
 }
 
-// TestAllowedOrigin verifies automatic local-origin detection and overrides.
-func TestAllowedOrigin(t *testing.T) {
-	tests := []struct {
-		name       string
-		origin     string
-		configured string
-		want       bool
-	}{
-		{name: "private IPv4", origin: "http://192.168.0.32:9931", want: true},
-		{name: "loopback IPv4", origin: "http://127.0.0.1:9931", want: true},
-		{name: "localhost", origin: "https://localhost:9931", want: true},
-		{name: "public rejected", origin: "https://example.com", want: false},
-		{name: "exact override", origin: "https://llama.lan", configured: "https://llama.lan", want: true},
-		{name: "non-web scheme", origin: "file://192.168.0.32", want: false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := isAllowedOrigin(test.origin, test.configured); got != test.want {
-				t.Fatalf("isAllowedOrigin(%q, %q) = %v, want %v", test.origin, test.configured, got, test.want)
+// TestCORSMiddlewareAcceptsAllOrigins verifies reflection of every supplied
+// origin and wildcard access for requests without an Origin header.
+func TestCORSMiddlewareAcceptsAllOrigins(t *testing.T) {
+	for _, origin := range []string{"http://untrusted.example", "https://example.com", "null", ""} {
+		t.Run(origin, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/mcp", nil)
+			request.Header.Set("Origin", origin)
+			recorder := httptest.NewRecorder()
+			reached := false
+			corsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				reached = true
+				w.WriteHeader(http.StatusAccepted)
+			})).ServeHTTP(recorder, request)
+			if !reached || recorder.Code != http.StatusAccepted {
+				t.Fatalf("downstream not reached or wrong status = %d", recorder.Code)
+			}
+			want := origin
+			if want == "" {
+				want = "*"
+			}
+			if got := recorder.Header().Get("Access-Control-Allow-Origin"); got != want {
+				t.Fatalf("allowed origin = %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-// TestCORSMiddlewareAcceptsAllOrigins verifies that any Origin header is reflected.
-func TestCORSMiddlewareAcceptsAllOrigins(t *testing.T) {
-	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/mcp", nil)
-	request.Header.Set("Origin", "http://untrusted.example")
-	recorder := httptest.NewRecorder()
-	reached := false
-
-	corsMiddleware("", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		reached = true
-		w.WriteHeader(http.StatusAccepted)
-	})).ServeHTTP(recorder, request)
-
-	if !reached || recorder.Code != http.StatusAccepted {
-		t.Fatalf("downstream not reached or wrong status = %d", recorder.Code)
-	}
-	if got := recorder.Header().Get("Access-Control-Allow-Origin"); got != "http://untrusted.example" && got != "*" {
-		t.Fatalf("expected allowed origin to be reflected, got %q", got)
 	}
 }

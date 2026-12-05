@@ -30,17 +30,15 @@ that tool names remain stable when hostnames change.
 
 ## Operation
 
-The server listens on `0.0.0.0:8080` by default. The bind port is supplied as
-the second positional command‑line argument. If omitted, the default port
-`8080` is used. Each HTTP request is logged to standard output after
-completion with its method, path, and response status.
+The server requires two positional arguments: `<prefix> <port>`. It binds to
+`0.0.0.0:<port>`; an empty prefix disables tool prefixing. Server configuration
+is not read from environment variables. Child commands still inherit the
+server process environment. Each completed HTTP request is logged to standard
+output with its method, path, and response status.
 
-For direct browser access, the server reads the browser‑supplied `Origin`
-header. HTTP and HTTPS origins whose host is loopback or a private IP address
-are allowed automatically. `ZAUBERBESEN_ALLOWED_ORIGIN` may name one exact
-origin as an override, for example when the UI uses a local hostname. The
-server answers allowed CORS preflight requests and permits the headers used by
-MCP Streamable HTTP. Other origins are rejected rather than reflected.
+All browser origins are permitted. The server reflects a supplied `Origin`
+header and uses `*` when it is absent, handles CORS preflight requests, and
+permits the headers used by MCP Streamable HTTP.
 
 ## Filesystem tools
 
@@ -83,7 +81,9 @@ Both tools accept an optional working directory, a one‑shot stdin string, a
 caller‑overridable timeout, and an optional progress‑notification mode. Stdin
 is closed after the supplied string is written. The default timeout is 300
 seconds and there is no application‑level maximum. Cancelling the MCP request
-cancels the command.
+cancels the command, including descendants retaining inherited I/O after the
+direct process exits. Cancellation kills the process group and closes server
+I/O endpoints so detached descendants cannot hold the request open.
 
 The server logs command startup immediately. The final result reports stdout,
 stderr, and exit code separately. Synchronous execution remains the default;
@@ -104,13 +104,16 @@ line‑oriented prompts. Full‑screen terminal applications are out of scope.
   and the exit code once available. Returned output is drained.
 - `terminate_process(sessionId)` stops the process and closes its session.
 
-A running session expires after 30 minutes without `poll_process` or
-`write_stdin`. The inactivity duration is configurable when the server starts.
+A running session expires after a fixed 30 minutes without `poll_process` or
+`write_stdin`.
 Zauberbesen also terminates sessions during server shutdown.
 
 Each session keeps separate 64 KiB ring buffers for unread stdout and stderr.
 The newest output is retained; a poll reports `droppedBytes` when older unread
-data was overwritten.
+data was overwritten. Incomplete UTF-8 characters are retained between polls;
+at process completion, remaining invalid bytes are returned as `�`.
+UTF-8 conversion stays within the output cap and retains unread bytes for the
+next poll.
 
 ## Output limits
 

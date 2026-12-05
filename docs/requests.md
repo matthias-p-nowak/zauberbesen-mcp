@@ -6,8 +6,8 @@
 - Use MCP Streamable HTTP at `POST /mcp`.
 - Provide a `ping` tool that returns `pong`.
 - Log each HTTP invocation and its response status to standard output.
-- Permit direct llama.cpp browser connections from loopback and private-network
-  web origins without manual header configuration.
+- Permit direct browser connections from all origins without manual header
+  configuration; OS/container permissions remain the access boundary.
 
 ## Filesystem and process tools
 
@@ -27,3 +27,10 @@
   name so clients connected to multiple machines can identify each target.
 - Preserve the existing unprefixed tool names when no prefix is configured.
 
+
+## Configuration and stream correctness
+
+- Remove server configuration through environment variables. Use positional
+  prefix and port arguments, with a fixed 30-minute session idle timeout.
+- Enforce command cancellation and deadlines while descendants hold I/O open.
+- Preserve UTF-8 characters split across interactive output polls.

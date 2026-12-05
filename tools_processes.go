@@ -18,7 +18,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-
 // startProcessInput describes a direct or Bash-backed interactive process.
 type startProcessInput struct {
 	Mode       string   `json:"mode" jsonschema:"exec for direct execution or shell for the platform shell (bash -lc on Unix, cmd /c on Windows)"`
@@ -67,6 +66,7 @@ type outputRing struct {
 	mu      sync.Mutex
 	data    []byte
 	dropped int64
+	closed  bool // all process output has been collected
 }
 
 // Write implements io.Writer and overwrites the oldest unread bytes on overflow.
@@ -89,22 +89,37 @@ func (r *outputRing) Write(input []byte) (int, error) {
 	return written, nil
 }
 
-// drain returns and clears unread output and its dropped-byte count.
+// finish marks EOF so a final incomplete UTF-8 sequence can be returned.
+func (r *outputRing) finish() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+}
+
+// drain returns complete UTF-8 characters while retaining partial trailing bytes
+// and any bytes that would exceed the converted result's fixed limit.
 func (r *outputRing) drain() (string, int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	value := strings.ToValidUTF8(string(r.data), "�")
-	if len(value) > maxToolTextBytes {
-		limit := maxToolTextBytes
-		for limit > 0 && !utf8.ValidString(value[:limit]) {
-			limit--
+	var output strings.Builder
+	consumed := 0
+	for consumed < len(r.data) {
+		remaining := r.data[consumed:]
+		if !r.closed && !utf8.FullRune(remaining) {
+			break
 		}
-		value = value[:limit]
+		character, size := utf8.DecodeRune(remaining)
+		if output.Len()+utf8.RuneLen(character) > maxToolTextBytes {
+			break
+		}
+		output.WriteRune(character)
+		consumed += size
 	}
 	dropped := r.dropped
-	r.data = r.data[:0]
+	copy(r.data, r.data[consumed:])
+	r.data = r.data[:len(r.data)-consumed]
 	r.dropped = 0
-	return value, dropped
+	return output.String(), dropped
 }
 
 // processSession owns one process and its durable cross-request state.
@@ -328,6 +343,8 @@ func (m *processManager) get(sessionID string) (*processSession, error) {
 // wait records final state after the child process exits.
 func (m *processManager) wait(session *processSession) {
 	err := session.cmd.Wait()
+	session.stdout.finish()
+	session.stderr.finish()
 	session.stdinMu.Lock()
 	_ = session.stdin.Close()
 	session.stdinMu.Unlock()

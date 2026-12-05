@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // longRunningCommand returns a shell command that stays alive for roughly ten
@@ -171,4 +172,75 @@ func waitForProcessExit(t *testing.T, manager *processManager, sessionID string)
 	}
 	t.Fatalf("process %s did not exit", sessionID)
 	return processPollOutput{}
+}
+
+// TestOutputRingSplitUTF8 checks every byte split of multibyte characters.
+func TestOutputRingSplitUTF8(t *testing.T) {
+	for _, character := range []string{"é", "€", "😀"} {
+		for split := 1; split < len(character); split++ {
+			var ring outputRing
+			_, _ = ring.Write([]byte("before" + character[:split]))
+			first, dropped := ring.drain()
+			if first != "before" || dropped != 0 {
+				t.Fatalf("early output = %q dropped=%d", first, dropped)
+			}
+			_, _ = ring.Write([]byte(character[split:] + "after"))
+			last, dropped := ring.drain()
+			if last != character+"after" || dropped != 0 {
+				t.Fatalf("completed output = %q dropped=%d", last, dropped)
+			}
+		}
+	}
+}
+
+// TestOutputRingEOF checks final incomplete bytes and capped UTF-8 expansion
+// without silently discarding bytes that did not fit in one poll.
+func TestOutputRingEOF(t *testing.T) {
+	var ring outputRing
+	_, _ = ring.Write([]byte{0xe2, 0x82})
+	if text, _ := ring.drain(); text != "" {
+		t.Fatalf("partial character returned before EOF: %q", text)
+	}
+	ring.finish()
+	if text, _ := ring.drain(); text != "��" {
+		t.Fatalf("incomplete final character = %q", text)
+	}
+	var expanded outputRing
+	_, _ = expanded.Write(bytes.Repeat([]byte{0xff}, maxToolTextBytes))
+	expanded.finish()
+	total := 0
+	for {
+		text, dropped := expanded.drain()
+		if len(text) > maxToolTextBytes || !utf8.ValidString(text) || dropped != 0 {
+			t.Fatalf("invalid poll: bytes=%d dropped=%d", len(text), dropped)
+		}
+		if text == "" {
+			break
+		}
+		total += utf8.RuneCountInString(text)
+	}
+	if total != maxToolTextBytes {
+		t.Fatalf("converted %d bytes, want %d", total, maxToolTextBytes)
+	}
+}
+
+// TestInteractiveUTF8EOF verifies that the session manager flushes incomplete
+// output when the process exits, including a subsequent empty poll.
+func TestInteractiveUTF8EOF(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX printf")
+	}
+	manager := newProcessManager(log.New(&bytes.Buffer{}, "", 0), time.Minute)
+	t.Cleanup(manager.Close)
+	started, err := manager.Start(startProcessInput{Mode: "shell", Command: `printf '\303'`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitForProcessExit(t, manager, started.SessionID)
+	if result.Stdout != "�" || result.ExitCode != 0 {
+		t.Fatalf("final output = %#v", result)
+	}
+	if next, err := manager.Poll(started.SessionID); err != nil || next.Stdout != "" {
+		t.Fatalf("output not drained: %#v error=%v", next, err)
+	}
 }

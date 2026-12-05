@@ -9,12 +9,10 @@ The repository builds one Go executable from `main.go`. It uses the official
 ## HTTP pipeline
 
 `POST /mcp` and the related Streamable HTTP methods pass through response
-logging and origin-validating CORS middleware before reaching the MCP SDK
-handler. The CORS middleware parses the browser-supplied origin and allows
-loopback/private IP hosts or the exact `ZAUBERBESEN_ALLOWED_ORIGIN` override.
-It rejects other browser origins and handles allowed preflight requests
-locally. The logging response writer preserves HTTP streaming by forwarding
-`Flush`.
+logging and permissive CORS middleware before reaching the MCP SDK handler.
+The CORS middleware reflects any supplied origin, uses `*` if it is absent,
+and handles preflight requests locally. The logging response writer preserves
+HTTP streaming by forwarding `Flush`.
 
 ## Tools
 
@@ -24,9 +22,10 @@ locally. The logging response writer preserves HTTP streaming by forwarding
 containing the operating-system hostname and configured tool prefix. Both
 record a successful tool status on standard output.
 
-At startup, `toolPrefix` reads the prefix supplied as the first positional
-argument (or falls back to the `ZAUBERBESEN_TOOL_PREFIX` environment variable
-for backward compatibility). The value must be empty or a lowercase ASCII
+At startup, `toolPrefix` reads only the first positional argument. Both prefix
+and port arguments are required, with an empty prefix preserving canonical
+names. The listener binds to `0.0.0.0:<port>`. There are no server configuration
+environment variables. The prefix must be empty or a lowercase ASCII
 identifier that begins with a letter and continues with letters, digits, or
 underscores. Invalid values stop startup. Every tool registration passes its
 canonical name through `prefixedToolName`, which adds the configured prefix and
@@ -63,8 +62,12 @@ command.
 The runner uses a five-minute default context timeout, accepts positive
 caller overrides, and connects the supplied stdin string before closing stdin.
 Commands run in a new Unix process group; cancellation or timeout kills the
-group so shell descendants do not remain behind. Nonzero command exits are
-normal tool results, while failure to start a process is a tool error.
+group. `runCommandIO` owns OS pipe endpoints and runs a cancellation watcher
+until both the direct process and all I/O copying complete. This watcher stays
+active after the direct process exits; on cancellation it kills the group and
+closes the server endpoints, preventing detached children from blocking I/O.
+Nonzero command exits are normal tool results, while failure to start a
+process is a tool error.
 
 Stdout and stderr use independent first-output buffers capped at 64 KiB and
 have separate truncation flags. The final structured result includes both
@@ -77,7 +80,7 @@ notifications through the active MCP session.
 
 Tests connect an MCP client to a temporary Streamable HTTP server and call the
 `ping` tool end to end. Separate tests cover listen-address selection, CORS
-preflight headers, and rejection of unconfigured origins.
+preflight headers, and acceptance of arbitrary browser origins.
 
 Filesystem tests cover current-directory reporting, hidden, recursive, and
 entry-limited listings, regex/fixed/glob search, ranged and truncated reads,
@@ -86,7 +89,9 @@ deletion, and final-newline preservation.
 
 Command tests cover direct arguments, cwd, one-shot stdin, separate streams,
 nonzero exits, independent truncation, timeout/process-group termination,
-invalid timeouts, startup failures, and lifecycle logging. The complete suite
+invalid timeouts, startup failures, and lifecycle logging. Regression tests
+cover parent exit with inherited pipes, caller cancellation, detached pipe
+holders, and successful collection of descendant output. The complete suite
 also passes under Go's race detector. MCP integration tests cover unprefixed
 backward compatibility, every prefixed tool name, the hostname result, and
 prefix validation.
@@ -107,12 +112,14 @@ exit code. Explicit termination kills the process group, waits for collection,
 returns remaining output, and removes the session.
 
 Stdout and stderr have independent 64 KiB newest-data ring buffers. Overflow
- discards the oldest unread bytes and increments the dropped-byte count returned
-by the next poll. Polling resets each buffer and its counter.
+discards the oldest unread bytes and increments the dropped-byte count returned
+by the next poll. Polling resets the dropped-byte counter and drains complete
+UTF-8 characters up to the result cap. Partial trailing characters and bytes exceeding the
+converted-text cap remain buffered. `wait` marks both rings finished before
+publishing final status, allowing incomplete final bytes to be replaced.
 
 The manager's cleanup loop checks inactivity at a bounded interval. Sessions
-default to a 30-minute idle timeout configured by
-`ZAUBERBESEN_SESSION_IDLE_TIMEOUT`; polling or writing stdin resets activity.
+use a fixed 30-minute idle timeout; polling or writing stdin resets activity.
 Expired sessions are removed and killed. `Close` rejects new sessions, kills
 all remaining process groups, and waits for them to exit.
 
@@ -122,4 +129,5 @@ closes the process manager and gracefully shuts down the HTTP server with a
 
 Interactive tests cover direct and shell modes, stdin and EOF, output draining,
 newest-data overflow accounting, termination, expiration, validation, and
-configuration. The suite passes under Go's race detector.
+UTF-8 splits, EOF conversion, and bounded conversion without losing unread
+bytes. The suite passes under Go's race detector.

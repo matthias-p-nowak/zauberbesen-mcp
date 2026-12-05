@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -169,5 +172,68 @@ func TestRunCommandStartFailure(t *testing.T) {
 	_, err := runCommand(context.Background(), nil, log.New(os.Stdout, "", 0), commandSpec{name: missing})
 	if err == nil {
 		t.Fatal("missing executable did not fail")
+	}
+}
+
+// TestCommandDescendantCancellation checks deadlines and caller cancellation
+// after a shell exits with a descendant retaining its stdout and stderr pipes.
+func TestCommandDescendantCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX shell utilities")
+	}
+	for _, cancelParent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancelParent=%t", cancelParent), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if cancelParent {
+				timer := time.AfterFunc(200*time.Millisecond, cancel)
+				defer timer.Stop()
+			}
+			started := time.Now()
+			result, err := runCommand(ctx, nil, log.New(io.Discard, "", 0), commandSpec{
+				name: "bash", args: []string{"-c", "printf ready; sleep 5 & exit 0"}, timeoutSeconds: 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if elapsed := time.Since(started); elapsed > 3*time.Second {
+				t.Fatalf("cancellation took %s", elapsed)
+			}
+			if result.Stdout != "ready" || result.TimedOut == cancelParent {
+				t.Fatalf("unexpected output: %#v", result)
+			}
+		})
+	}
+}
+
+// TestCommandDetachedOutputDeadline checks that inherited descriptors cannot
+// defeat the deadline even if their owner escapes the command's process group.
+func TestCommandDetachedOutputDeadline(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux setsid")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid unavailable")
+	}
+	started := time.Now()
+	result, err := runCommand(context.Background(), nil, log.New(io.Discard, "", 0), commandSpec{
+		name: "bash", args: []string{"-c", "setsid sleep 4 & exit 0"}, timeoutSeconds: 1,
+	})
+	if err != nil || !result.TimedOut || time.Since(started) > 3*time.Second {
+		t.Fatalf("deadline failed: elapsed=%s result=%#v error=%v", time.Since(started), result, err)
+	}
+}
+
+// TestCommandCollectsDescendantOutput checks that normal descendant output is
+// retained after the parent exits, without waiting for the command deadline.
+func TestCommandCollectsDescendantOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX shell utilities")
+	}
+	result, err := runCommand(context.Background(), nil, log.New(io.Discard, "", 0), commandSpec{
+		name: "bash", args: []string{"-c", "(sleep 0.1; printf child) & exit 0"}, timeoutSeconds: 2,
+	})
+	if err != nil || result.Stdout != "child" || result.TimedOut || result.ExitCode != 0 {
+		t.Fatalf("unexpected output: %#v error=%v", result, err)
 	}
 }
